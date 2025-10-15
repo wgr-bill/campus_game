@@ -6,7 +6,8 @@
 #include<fstream>//读取文件
 #include<sstream>//字符串处理
 #include<map>//存储配置
-
+#include<ctime>    
+#include<random>   
 
 using namespace std;
 using namespace cv;
@@ -70,6 +71,7 @@ struct ArmorTarget{//装甲板目标结构体
     Point2f center;
     KalmanFilter kf;
     bool initialized;
+    double lastUpdateTime;//时间记录
 };
 
 double calculateScore(int digit,double distance){//计算得分
@@ -115,6 +117,34 @@ kf.statePost=kf.statePre;
 
     kf.errorCovPost=kf.errorCovPre.clone();//协方差矩阵初始化
 }
+
+
+/*string generateUniqueFilename(const string& prefix="armor_digit",const string& extension=".png") {
+    
+    time_t now=time(0);//获取当前时间
+    tm *ltm=localtime(&now);
+    
+    auto ms=std::chrono::duration_cast<std::chrono::milliseconds>(//获取毫秒
+        std::chrono::system_clock::now().time_since_epoch()
+    ).count()%1000;
+    
+    static std::random_device rd;//生成随机数
+    static std::mt19937 gen(rd());
+    std::uniform_int_distribution<> dis(1000, 9999);
+    
+    
+    char buffer[100];//格式化文件名
+    sprintf(buffer,"%s_%04d%02d%02d_%02d%02d%02d_%03d_%d%s",
+            prefix.c_str(),
+            1900+ltm->tm_year,1+ltm->tm_mon,ltm->tm_mday,
+            ltm->tm_hour,ltm->tm_min,ltm->tm_sec,
+            (int)ms,
+            dis(gen),
+            extension.c_str());
+    
+    return string(buffer);
+}*///截取数字
+
 int main()
 { 
     Mat cameraMatrix=(Mat_<double>(3,3)<< 
@@ -153,6 +183,8 @@ int main()
     }
 
     Mat frame,hsvimage,binary;
+    Mat deepCopyFrame;
+    Mat shallowCopyFrame;
     Mat gray,thresh;//灰度，数字提取
     Mat kernel=getStructuringElement(MORPH_RECT,Size(3,3));
 
@@ -160,7 +192,7 @@ int main()
     if(config.empty())
         cerr<<"❌ 配置文件加载失败，使用默认参数"<<endl;
 
-    string colorMode=getConfigString(config,"Color.Mode","Red");
+    string colorMode=getConfigString(config,"Color.Mode","Blue");
     cout<<"✅ 读取到的颜色模式: "<<colorMode<<endl;
 
     string videoPath;
@@ -190,13 +222,13 @@ int main()
     int min_area,max_area;
     
     if (colorMode=="Blue"){
-        hue_min=getConfigValue(config,"Color.Blue_HueMin",88);
-        hue_max=getConfigValue(config,"Color.Blue_HueMax",92);
-        sat_min=getConfigValue(config,"Color.Blue_SatMin",0);
-        sat_max=getConfigValue(config,"Color.Blue_SatMax",130);
+        hue_min=getConfigValue(config,"Color.Blue_HueMin",86);
+        hue_max=getConfigValue(config,"Color.Blue_HueMax",96);
+        sat_min=getConfigValue(config,"Color.Blue_SatMin",200);
+        sat_max=getConfigValue(config,"Color.Blue_SatMax",250);
         val_min=getConfigValue(config,"Color.Blue_ValMin",160);
         val_max=getConfigValue(config,"Color.Blue_ValMax",255);
-        min_area=getConfigValue(config,"Area.Blue_MinArea",500);
+        min_area=getConfigValue(config,"Area.Blue_MinArea",0);
         max_area=getConfigValue(config,"Area.Blue_MaxArea",1500);
     }else if(colorMode=="Red"){
         hue_min=getConfigValue(config,"Color.Red_HueMin",0);
@@ -205,7 +237,7 @@ int main()
         sat_max=getConfigValue(config,"Color.Red_SatMax",255);
         val_min=getConfigValue(config,"Color.Red_ValMin",200);
         val_max=getConfigValue(config,"Color.Red_ValMax",255);
-        min_area=getConfigValue(config,"Area.Red_MinArea",80);   
+        min_area=getConfigValue(config,"Area.Red_MinArea",0);   
         max_area=getConfigValue(config,"Area.Red_MaxArea",2000); 
     }else{
         cerr<<"❌ 不支持的颜色模式 ";
@@ -249,10 +281,26 @@ int main()
             sucess =cap.read(frame);
         }//读取视频
         
-        if(frame.empty()){
+        if(!isPaused&&(!sucess||frame.empty())){
+            
+            cap.release();  // 释放当前视频捕获对象
+            cap.open(videoPath);  // 重新打开视频文件
+            if(!cap.isOpened()){
+                cerr << "❌ 无法重新打开视频文件: "<< videoPath<< endl;
+                break;
+            }
+            continue; 
             waitKey(0);
             break;
         }
+        if(isPaused&&frame.empty()){
+        int key=waitKey(30);
+        if(key=='q')
+            break;
+        else if(key==' ')
+            isPaused= isPaused;
+        continue;
+    }
     //for(int i=0;i<=num-1;i++){
         //cap.read(frame);
 
@@ -262,7 +310,7 @@ int main()
         double fps=1.0/timeDifferent;
         lastTime=currentTime;
         string fpsText = "FPS: "+to_string(fps);
-        putText(frame, fpsText,Point(frame.cols - 150, 30),FONT_HERSHEY_SIMPLEX,0.8,Scalar(255,255,0),2);
+        putText(deepCopyFrame,fpsText,Point(frame.cols-150,30),FONT_HERSHEY_SIMPLEX,0.8,Scalar(255,255,0),2);
         //显示帧率
 
         if(frame.empty()){
@@ -270,7 +318,8 @@ int main()
         }
 
         if(!isPaused){
-        GaussianBlur(frame,frame,Size(3,3),0);//高斯模糊
+
+        //GaussianBlur(frame,frame,Size(3,3),0);//高斯模糊
 
         /*if(!frame.empty()) {
             Mat yuv;
@@ -281,6 +330,19 @@ int main()
             merge(yuvChannels,yuv);//
             cvtColor(yuv,frame,COLOR_YUV2BGR);
 }*/
+
+        /*int roiX=frame.cols/4;  
+        int roiY=frame.rows/4;  
+        int roiWidth=frame.cols/2;  
+        int roiHeight=frame.rows/2;  
+
+        Rect roi(roiX,roiY,roiWidth,roiHeight);
+        Mat roiFrame=frame(roi); 
+        Mat roiHsvImage;*/
+
+        frame.copyTo(deepCopyFrame);//深拷贝
+        shallowCopyFrame=frame;//浅拷贝
+
 
         cvtColor(frame,hsvimage,COLOR_BGR2HSV);
         //equalizeHist(hsvimage,hsvimage);
@@ -314,14 +376,14 @@ int main()
              Moments m = moments(contours[i]);
                 if(m.m00 != 0){
                     Point center(cvRound(m.m10/m.m00),cvRound(m.m01/m.m00));
-                    circle(frame,center,3,Scalar(255,0,0),-1);}//画圆
+                    circle(deepCopyFrame,center,3,Scalar(255,0,0),-1);}//画圆
         }
 
             RotatedRect minRect = minAreaRect(contours[i]);//旋转
             Point2f vertices[4];//创建顶点
             minRect.points(vertices);
-            for (int j = 0; j < 4; j++) {
-                line(frame, vertices[j], vertices[(j+1)%4], Scalar(0,255,0), 3);
+            for (int j=0;j<4;j++) {
+                line(deepCopyFrame,vertices[j], vertices[(j+1)%4], Scalar(0,255,0), 2);
             }
         }   //装甲板框
 
@@ -367,10 +429,24 @@ int main()
                         rightIndex=p;
                     }*///左右
 
-                    float heightDifferent = abs(box1.height - box2.height);
-                    float heightAverage = (box1.height + box2.height) / 2.0;
+                    float heightRatio=min(box1.height,box2.height)/(float)max(box1.height,box2.height);
+            
+                    int center1_x=box1.x+box1.width/2;//宽度距离限制
+                    int center2_x=box2.x+box2.width/2;
+                    int distance=abs(center1_x-center2_x);
+                    float avgWidth=(box1.width+box2.width)/2.0f;
+        
+                    float distanceWidthRatio=distance/avgWidth;//距离与宽度的比例
+            
+                    bool heightSimilar=heightRatio>0.75;//高度近似
+        
+                    bool distanceValid=distanceWidthRatio>0.8&&distanceWidthRatio<6.5;//宽度距离限制
+            
+                    float heightDifferent=abs(box1.height-box2.height);
+                    float heightAverage=(box1.height+box2.height)/2.0;
+                    bool heightDiffAcceptable=heightDifferent<10;
                     
-                    if(heightDifferent<5/*&&leftIndex%2==0&&rightIndex%2==1*/){//高度，左偶右奇
+                    if(heightSimilar&&distanceValid&&heightDiffAcceptable){
                         int x = min(box1.x,box2.x);
                         int y = min(box1.y,box2.y);
                         int width = max(box1.x+box1.width,box2.x +box2.width)-x;
@@ -381,10 +457,10 @@ int main()
                         //rectangle(frame, armorPlate, Scalar(0,255,255), 2); 
                         Point armorCenter=Point(armorPlate.x + armorPlate.width/2,armorPlate.y + armorPlate.height/2);
                         //装甲板                           
-                        circle(frame, armorCenter, 10, Scalar(0,255,255),3);
+                        //circle(frame, armorCenter, 10, Scalar(0,255,255),1);
 
-                        int rectWidth = 110;
-                        int rectHeight = 150;
+                        int rectWidth = 30;
+                        int rectHeight = 50;
                         int rectX = armorCenter.x- rectWidth/2;
                         int rectY = armorCenter.y - rectHeight/2;
                         
@@ -428,54 +504,87 @@ int main()
                         
                         float angle=atan2(center2.y-center1.y,center2.x-center1.x)*180/3.1415926;
                         RotatedRect numberRect;
-                        numberRect.center = Point2f(armorCenter.x, armorCenter.y);//中心点
+                        numberRect.center= Point2f(armorCenter.x, armorCenter.y);//中心点
                         numberRect.size = Size2f(rectWidth, rectHeight);//尺寸
                         numberRect.angle = angle;//角度
                         Point2f rectPoints[4];
                         numberRect.points(rectPoints);
-                        for(int s=0;s<4;s++){
+                        /*for(int s=0;s<4;s++){
                             line(frame, rectPoints[s], rectPoints[(s+1)%4], Scalar(0, 255, 255), 2);
+                        }*/
+
+                        vector<Point2f> targetPoints;
+                        targetPoints.push_back(Point2f(0,0));//左上
+                        targetPoints.push_back(Point2f(rectWidth,0));//右上
+                        targetPoints.push_back(Point2f(rectWidth,rectHeight));//右下
+                        targetPoints.push_back(Point2f(0,rectHeight));//左下
+
+                        vector<Point2f> sourcePoints;//源点排序
+                        int topLeftIdx=0;
+                        float minSum=rectPoints[0].x+rectPoints[0].y;
+                        for(int i=1;i<4;i++){
+                            float sum=rectPoints[i].x+rectPoints[i].y;
+                            if(sum<minSum){
+                                minSum=sum;
+                                topLeftIdx=i;
+                            }
                         }
 
-                        Mat numberRegion=frame(newRect);//数字框
+                        sourcePoints.push_back(rectPoints[topLeftIdx]);//左上
+                        sourcePoints.push_back(rectPoints[(topLeftIdx+1)%4]);//右上
+                        sourcePoints.push_back(rectPoints[(topLeftIdx+2)%4]);//右下
+                        sourcePoints.push_back(rectPoints[(topLeftIdx+3)%4]);//左下
+
+                        bool validPoints=true;//检查点是否合法
+                        for(const auto& pt:sourcePoints){
+                            if(pt.x<0||pt.y<0||pt.x>=shallowCopyFrame.cols||pt.y>=shallowCopyFrame.rows){
+                                validPoints=false;
+                                break;
+                            }
+                        }
+
+                        Mat perspectiveMatrix=getPerspectiveTransform(sourcePoints,targetPoints);//透视变换
+                        Mat correctedNumberRegion;
+                        warpPerspective(shallowCopyFrame,correctedNumberRegion,perspectiveMatrix,Size(rectWidth, rectHeight));
+
                         Mat grayNumber;
-                        cvtColor(numberRegion,grayNumber,COLOR_BGR2GRAY);//灰度，预处理
+                        cvtColor(correctedNumberRegion,grayNumber,COLOR_BGR2GRAY);//灰度，预处理
                         equalizeHist(grayNumber,grayNumber);//直方图均衡
                         int recognizedDigit = recognizeDigit(grayNumber,digitTemplates,digitLabels);
 
-                        if(rvec.empty() || tvec.empty()) {
-                            cerr << "❌ rvec 或 tvec 矩阵为空，跳过该装甲板" << endl;
+                        if(rvec.empty()||tvec.empty()){
+                            cerr<<"❌ rvec 或 tvec 矩阵为空，跳过该装甲板"<<endl;
                             continue;
                             }
     
-                        if(rvec.rows != 3 || rvec.cols != 1 || tvec.rows != 3 || tvec.cols != 1) {// 检查矩阵维度是否正确
-                            cerr << "❌ 矩阵维度不正确，rvec: " << rvec.rows << "x" << rvec.cols 
-                                    << ", tvec: " << tvec.rows << "x" << tvec.cols << endl;
+                        if(rvec.rows!=3||rvec.cols!=1||tvec.rows!=3||tvec.cols!=1){// 检查矩阵维度是否正确
+                            cerr <<"❌ 矩阵维度不正确，rvec: "<<rvec.rows<<"x"<<rvec.cols 
+                                 <<", tvec: "<<tvec.rows<<"x"<<tvec.cols<<endl;
                             continue;
                         }
     
                         bool hasInvalidValue = false;// 检查矩阵元素是否为有效数值
-                        for(int i = 0; i < 3; i++) {
-                            if(isnan(rvec.at<double>(i,0)) || isinf(rvec.at<double>(i,0)) ||
-                                isnan(tvec.at<double>(i,0)) || isinf(tvec.at<double>(i,0))) {
-                                hasInvalidValue = true;
+                        for(int i = 0; i < 3; i++){
+                            if(isnan(rvec.at<double>(i,0))||isinf(rvec.at<double>(i,0))||
+                                isnan(tvec.at<double>(i,0))||isinf(tvec.at<double>(i,0))){
+                                hasInvalidValue=true;
                                 break;
                                 }
                             }
     
-                        if(hasInvalidValue) {
-                            cerr << "❌ 矩阵包含无效值 (NaN/Inf)" << endl;
+                        if(hasInvalidValue){
+                            cerr<<"❌ 矩阵包含无效值 (NaN/Inf)"<<endl;
                             continue;
                         }
     
     
-                        if(dist <= 0 || dist > 10000) {// 检查距离是否合理
-                            cerr << "❌ 距离值不合理: " << dist << endl;
+                        if(dist<=0||dist>10000){// 检查距离是否合理
+                            cerr<<"❌ 距离值不合理: "<<dist<<endl;
                             continue;
                         }
 
                         unique_ptr<Armor> armor;
-                        switch(recognizedDigit) {
+                        switch(recognizedDigit){
                             case 1:
                                 armor=make_unique<Armor1>(rvec,tvec,dist);
                                 break;
@@ -494,10 +603,24 @@ int main()
                             default:
                                 break;//智能指针
                 }
-                        if(recognizedDigit!=-1) {
+                        if(recognizedDigit!=-1){
                             string digitText=to_string(recognizedDigit);
-                            putText(frame,digitText,Point(newRect.x,newRect.y+newRect.height), 
-                            FONT_HERSHEY_SIMPLEX,1,Scalar(0, 255, 0),3);//显示数字
+                            for(int s=0;s<4;s++){
+                            line(deepCopyFrame, rectPoints[s], rectPoints[(s+1)%4], Scalar(0, 255, 255), 2);
+                        }
+                            //circle(frame, armorCenter, 10, Scalar(0,255,255),1);
+                            //putText(frame,digitText,Point(newRect.x,newRect.y+newRect.height), 
+                            //FONT_HERSHEY_SIMPLEX,1,Scalar(0, 255, 0),3);//显示数字
+
+                            /*string filename=generateUniqueFilename("armor_digit_"+to_string(recognizedDigit));
+                            Mat grayNumberRegion;
+                            cvtColor(correctedNumberRegion,grayNumberRegion,COLOR_BGR2GRAY);//转换为灰度图
+                            bool saved=imwrite(filename,grayNumberRegion);//保存灰度图
+                            if(saved){
+                                cout<<"Saved armor digit image: "<<filename<<endl;
+                            }else{
+                                cerr<<"Failed to save image: "<<filename<<endl;
+                            }*/
 
                             ArmorTarget target;
                             target.center=armorCenter;
@@ -506,11 +629,12 @@ int main()
                             target.boundingbox=armorPlate;
                             target.score=calculateScore(recognizedDigit,dist);
                             target.initialized=false;
+                            target.lastUpdateTime=currentTime;//初始化时间戳
                             currentTargets.push_back(target);
 
                             string scoreText=to_string(target.score);
                             Point scorePosition(armorPlate.x+armorPlate.width-50,armorPlate.y+armorPlate.height-30);
-                            putText(frame,scoreText,scorePosition,FONT_HERSHEY_SIMPLEX,0.5,Scalar(0, 255, 0),2);//显示分数
+                            //putText(frame,scoreText,scorePosition,FONT_HERSHEY_SIMPLEX,0.5,Scalar(0, 255, 0),2);//显示分数
 
                             cout<<"检测到装甲板数字: "<<recognizedDigit 
                                 <<", 距离: "<<dist 
@@ -528,6 +652,18 @@ int main()
             if(!target.initialized){ 
                 initializeKalman(target.kf,target.center);//初始化卡尔曼滤波器
                 target.initialized=true;
+                target.lastUpdateTime=currentTime;//记录初始化时间
+            }
+            else{//计算时间差并更新转移矩阵
+                double dt = (currentTime - target.lastUpdateTime) / getTickFrequency();
+                //更新转移矩阵以考虑实际时间差
+                target.kf.transitionMatrix=(cv::Mat_<float>(4,4)<< 
+                    1, 0, dt,0,
+                    0, 1, 0, dt,
+                    0, 0, 1, 0,
+                    0, 0, 0, 1);
+                    
+                target.lastUpdateTime=currentTime;//更新时间戳
             }
 
             target.kf.predict();//预测
@@ -538,7 +674,7 @@ int main()
             Mat prediction=target.kf.statePre;//预测向量
             Point2f predictedPos(prediction.at<float>(0),prediction.at<float>(1));
 
-            circle(frame,predictedPos,8,Scalar(0,0,255),3);
+            circle(deepCopyFrame,predictedPos,8,Scalar(0,0,255),2);
         }
 
         if(!currentTargets.empty()){
@@ -551,11 +687,11 @@ int main()
                 }
             }
             Point bestCenter=currentTargets[bestIndex].center;
-            circle(frame,bestCenter,5,Scalar(255,0,0),3);
+            circle(deepCopyFrame,bestCenter,5,Scalar(255,0,0),2);
         }
 
         }
-        imshow("video",frame);
+        imshow("video",deepCopyFrame);
         //imshow("hsv",hsvimage);
         imshow("binary",binary);
         //imshow("thresh",thresh);

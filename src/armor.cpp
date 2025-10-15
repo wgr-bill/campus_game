@@ -108,7 +108,7 @@ int recognizeDigit(const cv::Mat&digital_image,const std::vector<cv::Mat>&templa
     }else{
         gray_img=resized_img;
     }
-    
+    cv::imshow("gray_img",gray_img);
     double best_score = -1;//使用模板匹配进行识别
     int best_label = -1;
     
